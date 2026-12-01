@@ -17,6 +17,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
+import javax.annotation.Nullable;
 import org.datatransferproject.api.launcher.ExtensionContext;
 import org.datatransferproject.api.launcher.Monitor;
 import org.datatransferproject.datatransfer.google.calendar.GoogleCalendarExporter;
@@ -34,6 +35,7 @@ import org.datatransferproject.datatransfer.google.music.GoogleMusicExporter;
 import org.datatransferproject.datatransfer.google.music.GoogleMusicImporter;
 import org.datatransferproject.datatransfer.google.photos.GooglePhotosExporter;
 import org.datatransferproject.datatransfer.google.photos.GooglePhotosImporter;
+import org.datatransferproject.datatransfer.google.signals.GoogleSignalHandler;
 import org.datatransferproject.datatransfer.google.tasks.GoogleTasksExporter;
 import org.datatransferproject.datatransfer.google.tasks.GoogleTasksImporter;
 import org.datatransferproject.datatransfer.google.videos.GoogleVideosExporter;
@@ -46,6 +48,7 @@ import org.datatransferproject.types.common.models.DataVertical;
 import org.datatransferproject.spi.transfer.extension.TransferExtension;
 import org.datatransferproject.spi.transfer.provider.Exporter;
 import org.datatransferproject.spi.transfer.provider.Importer;
+import org.datatransferproject.spi.transfer.provider.SignalHandler;
 import org.datatransferproject.types.transfer.auth.AppCredentials;
 
 /*
@@ -61,6 +64,7 @@ public class GoogleTransferExtension implements TransferExtension {
           BLOBS, CALENDAR, CONTACTS, MAIL, PHOTOS, SOCIAL_POSTS, TASKS, VIDEOS, MEDIA, MUSIC);
   private ImmutableMap<DataVertical, Importer> importerMap;
   private ImmutableMap<DataVertical, Exporter> exporterMap;
+  @Nullable private GoogleSignalHandler signalHandler;
   private boolean initialized = false;
 
   @Override
@@ -80,6 +84,16 @@ public class GoogleTransferExtension implements TransferExtension {
     Preconditions.checkArgument(initialized);
     Preconditions.checkArgument(SUPPORTED_SERVICES.contains(transferDataType));
     return importerMap.get(transferDataType);
+  }
+
+  /**
+   * Returns the handler that reports transfer telemetry to Google for transfers into Google Photos
+   * (see {@link GoogleSignalHandler}), or the default handler, which only logs, if this extension
+   * isn't initialized.
+   */
+  @Override
+  public SignalHandler<?> getSignalHandler() {
+    return signalHandler != null ? signalHandler : TransferExtension.super.getSignalHandler();
   }
 
   @Override
@@ -155,6 +169,8 @@ public class GoogleTransferExtension implements TransferExtension {
     exporterBuilder.put(MUSIC, new GoogleMusicExporter(credentialFactory, jsonFactory, monitor));
 
     exporterMap = exporterBuilder.build();
+
+    signalHandler = new GoogleSignalHandler(credentialFactory, monitor);
 
     initialized = true;
   }
