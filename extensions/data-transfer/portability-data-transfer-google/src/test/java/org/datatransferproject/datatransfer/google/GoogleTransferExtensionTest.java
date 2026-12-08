@@ -20,6 +20,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static java.util.stream.Collectors.toList;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -37,6 +38,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 import org.datatransferproject.api.launcher.ExtensionContext;
 import org.datatransferproject.api.launcher.Monitor;
 import org.datatransferproject.datatransfer.google.signals.GoogleSignalHandler;
@@ -56,6 +58,8 @@ import org.datatransferproject.types.transfer.auth.TokensAndUrlAuthData;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 // End waits up to a minute for its report, so a test that hangs fails sooner instead.
 @Timeout(30)
@@ -110,6 +114,7 @@ class GoogleTransferExtensionTest {
 
   @Test
   void signalHandler_withoutAppCredentials_isTheDefaultHandler() throws IOException {
+    setTelemetrySetting(true);
     when(appCredentialStore.getAppCredentials(anyString(), anyString()))
         .thenThrow(new IOException("GOOGLE_KEY isn't set"));
     GoogleTransferExtension extension = new GoogleTransferExtension();
@@ -122,7 +127,40 @@ class GoogleTransferExtensionTest {
   }
 
   @Test
-  void signalHandler_afterInitialize_isOneGoogleSignalHandler() {
+  void signalHandler_whenTheSettingIsntSet_isTheDefaultHandler_andReportsNothing()
+      throws Exception {
+    GoogleTransferExtension extension = new GoogleTransferExtension();
+
+    extension.initialize(context);
+    SignalHandler<?> handler = extension.getSignalHandler();
+    sendStartAndEnd(handler);
+
+    assertThat(handler).isNotInstanceOf(GoogleSignalHandler.class);
+    assertThat(handler.supportsTelemetry()).isFalse();
+    assertThat(transport.requests).isEmpty();
+  }
+
+  @ParameterizedTest
+  @MethodSource("settingsThatLeaveReportsOff")
+  void signalHandler_whenTheSettingIsntTrue_isTheDefaultHandler(Object setting) {
+    setTelemetrySetting(setting);
+    GoogleTransferExtension extension = new GoogleTransferExtension();
+
+    extension.initialize(context);
+
+    SignalHandler<?> handler = extension.getSignalHandler();
+    assertThat(handler).isNotInstanceOf(GoogleSignalHandler.class);
+    assertThat(handler.supportsTelemetry()).isFalse();
+  }
+
+  static Stream<Object> settingsThatLeaveReportsOff() {
+    return Stream.of(false, "false", "yes", 1);
+  }
+
+  @ParameterizedTest
+  @MethodSource("settingsThatTurnReportsOn")
+  void signalHandler_whenTheSettingIsTrue_isOneGoogleSignalHandler(Object setting) {
+    setTelemetrySetting(setting);
     GoogleTransferExtension extension = new GoogleTransferExtension();
 
     extension.initialize(context);
@@ -135,8 +173,13 @@ class GoogleTransferExtensionTest {
     assertThat(extension.getSignalHandler()).isSameAs(handler);
   }
 
+  static Stream<Object> settingsThatTurnReportsOn() {
+    return Stream.of(true, "true", " TRUE ");
+  }
+
   @Test
   void signalHandler_reportsATransferIntoGooglePhotos_toGoogle() throws Exception {
+    setTelemetrySetting(true);
     GoogleTransferExtension extension = new GoogleTransferExtension();
     extension.initialize(context);
 
@@ -149,6 +192,7 @@ class GoogleTransferExtensionTest {
   void signalHandler_whenGoogleRejectsTheReports_sendsEachOnceAndLogsIt() throws Exception {
     // Google rejects reports from projects it hasn't set up for them.
     transport.status = 403;
+    setTelemetrySetting(true);
     GoogleTransferExtension extension = new GoogleTransferExtension();
     extension.initialize(context);
 
@@ -158,6 +202,14 @@ class GoogleTransferExtensionTest {
     List<String> rejections =
         infoLogs.stream().filter(log -> log.contains("HTTP 403")).collect(toList());
     assertThat(rejections).hasSize(2);
+  }
+
+  /**
+   * Sets {@code googleTransferTelemetryEnabled} to {@code value}, as a deployment's YAML can: a
+   * Boolean, a number, or a String if it's quoted.
+   */
+  private void setTelemetrySetting(Object value) {
+    when(context.getSetting(eq("googleTransferTelemetryEnabled"), any())).thenReturn(value);
   }
 
   /** Sends a job's Start and End, the way the worker does for a transfer into Google Photos. */

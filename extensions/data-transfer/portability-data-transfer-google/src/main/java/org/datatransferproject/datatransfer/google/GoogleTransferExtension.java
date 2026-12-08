@@ -58,6 +58,12 @@ import org.datatransferproject.types.transfer.auth.AppCredentials;
 public class GoogleTransferExtension implements TransferExtension {
 
   public static final String SERVICE_ID = "google";
+  /**
+   * The setting that turns on reports of transfer telemetry to Google, which also need the core
+   * {@code transferSignalEnabled} and {@code transferTelemetryEnabled} settings. Off unless it's
+   * true.
+   */
+  private static final String TELEMETRY_SETTING = "googleTransferTelemetryEnabled";
   // TODO: centralized place, or enum type for these
   private static final ImmutableList<DataVertical> SUPPORTED_SERVICES =
       ImmutableList.of(
@@ -88,8 +94,8 @@ public class GoogleTransferExtension implements TransferExtension {
 
   /**
    * Returns the handler that reports transfer telemetry to Google for transfers into Google Photos
-   * (see {@link GoogleSignalHandler}), or the default handler, which only logs, if this extension
-   * isn't initialized.
+   * (see {@link GoogleSignalHandler}) if {@code googleTransferTelemetryEnabled} is true. Otherwise,
+   * or if this extension isn't initialized, returns the default handler, which only logs.
    */
   @Override
   public SignalHandler<?> getSignalHandler() {
@@ -170,8 +176,18 @@ public class GoogleTransferExtension implements TransferExtension {
 
     exporterMap = exporterBuilder.build();
 
-    signalHandler = new GoogleSignalHandler(credentialFactory, monitor);
+    // Off unless a deployment turns it on, so upgrading doesn't make workers call a new Google
+    // endpoint.
+    if (isTrue(context.getSetting(TELEMETRY_SETTING, null))) {
+      signalHandler = new GoogleSignalHandler(credentialFactory, monitor);
+    }
 
     initialized = true;
+  }
+
+  /** Whether a setting is true. YAML can give it as a Boolean, or as a String if it's quoted. */
+  private static boolean isTrue(@Nullable Object setting) {
+    return Boolean.TRUE.equals(setting)
+        || (setting instanceof String && ((String) setting).trim().equalsIgnoreCase("true"));
   }
 }

@@ -65,27 +65,35 @@ For more information about the Google Photos API, please visit their developer p
 
 ## Transfer telemetry
 
-When a worker imports photos or videos into Google Photos from another service, it reports the
-transfer's progress to Google: when the job starts, every heartbeat interval, and when it ends.
-Reports go to the Data Portability API at `https://dataportability.googleapis.com`, authorized by
-the user's Google Photos import token. They carry the job's ID (and its recurring job's ID, if
-any), the data type, the exporting and importing services, the job's state and end reason,
-timestamps, and item and byte counts, but none of the user's content.
+A worker can report to Google its transfers into Google Photos from another service: when each job
+starts, every heartbeat interval, and when it ends. Reports are off by default. They go to the
+Data Portability API at `https://dataportability.googleapis.com`, authorized by the user's Google
+Photos import token. They carry the job's ID (and its recurring job's ID, if any), the data type,
+the exporting and importing services, the job's state and end reason, timestamps, and item and
+byte counts, but none of the user's content.
+
+To turn reports on, set `googleTransferTelemetryEnabled` to `true` in the worker's settings, once
+both of these are true:
+
+ - Google has set up your project for reports: the Google Cloud project of the OAuth client in
+   `GOOGLE_KEY`. To get it set up, ask your Google contact for DTP. Google rejects reports from
+   other projects with HTTP 403, which the worker logs at info for each job's start and end.
+ - The worker can make outbound HTTPS calls to `dataportability.googleapis.com`. Without that,
+   reports fail, and each worker can take up to 60 seconds longer to exit after its job ends.
+
+Reports also need `transferSignalEnabled` and `transferTelemetryEnabled`, which are both on by
+default. To turn reports off, remove `googleTransferTelemetryEnabled` or set it to `false`.
+
+When reports are on:
 
  - A report can't make a transfer fail. Reports go out on their own thread, and a failed report is
    only logged. When a job ends or is cancelled, the worker waits at most 60 seconds for the last
    report before it exits.
- - Google only accepts reports from the DTP partners it has set up for them, by the Google Cloud
-   project of the OAuth client in `GOOGLE_KEY`. It rejects other reports with HTTP 403, which the
-   worker logs at info for each job's start and end. The transfer isn't affected.
  - The import token needs the `photoslibrary.appendonly` scope. DTP asks for it when importing
-   photos, and since v2.8.1 when importing videos. Google rejects reports for video imports that
-   users authorized with an older version, until they authorize again.
- - The worker needs outbound HTTPS access to `dataportability.googleapis.com`. Without it, reports
-   fail, and each import can take up to 60 seconds longer to finish, so turn reports off.
- - To turn reports off, set `transferTelemetryEnabled` to `false`. To report progress more often,
-   set `telemetryHeartbeatInterval`, in milliseconds, between 1 and 15 minutes. It's 15 minutes by
-   default.
+   photos, and since v2.8.1 when importing videos and media. Google rejects reports for video and
+   media imports that users authorized with an older version, until they authorize again.
+ - To report progress more often, set `telemetryHeartbeatInterval`, in milliseconds, between 1 and
+   15 minutes. It's 15 minutes by default.
 
 ## Maintained By
 
