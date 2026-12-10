@@ -44,6 +44,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 import org.datatransferproject.api.launcher.DtpInternalMetricRecorder;
 import org.datatransferproject.api.launcher.ExtensionContext;
 import org.datatransferproject.api.launcher.Monitor;
@@ -55,6 +56,10 @@ import org.datatransferproject.spi.transfer.provider.SignalHandler;
 import org.datatransferproject.spi.transfer.provider.SignalRequest;
 import org.datatransferproject.spi.transfer.security.AuthDataDecryptService;
 import org.datatransferproject.spi.transfer.types.CopyException;
+import org.datatransferproject.spi.transfer.types.CopyExceptionWithFailureReason;
+import org.datatransferproject.spi.transfer.types.DestinationMemoryFullException;
+import org.datatransferproject.spi.transfer.types.FailureReasons;
+import org.datatransferproject.spi.transfer.types.InvalidTokenException;
 import org.datatransferproject.spi.transfer.types.signals.JobLifeCycle.EndReason;
 import org.datatransferproject.spi.transfer.types.signals.JobLifeCycle.State;
 import org.datatransferproject.transfer.copier.InMemoryDataCopier;
@@ -363,6 +368,7 @@ public class JobProcessorTest {
     assertNotNull(toImport.getAllValues().get(0).startTelemetry());
     SignalRequest end = toImport.getAllValues().get(1);
     assertEquals(EndReason.SUCCESSFULLY_COMPLETED, end.jobStatus().endReason());
+    assertNull(end.jobStatus().failureReason());
     assertEquals(Long.valueOf(3), end.endTelemetry().totalItemsFetched());
 
     ArgumentCaptor<SignalRequest> toExport = ArgumentCaptor.forClass(SignalRequest.class);
@@ -745,6 +751,115 @@ public class JobProcessorTest {
     Mockito.verify(signals).jobDone();
   }
 
+  @Test
+  public void copyFailsWithAKnownReason_optedInHandlerGetsItInEnd_otherHandlerDoesNot()
+      throws Exception {
+    initJobMetadata();
+    optInImportHandlerToTelemetry();
+    Mockito.doThrow(new DestinationMemoryFullException("The destination is full", null))
+        .when(copier)
+        .copy(any(), any(), any(), any());
+
+    jobProcessor(Mockito.mock(JobHooks.class), transferSignals(true)).processJob();
+
+    assertEquals(
+        FailureReasons.DESTINATION_FULL, endTo(importSignalHandler).jobStatus().failureReason());
+    SignalRequest otherEnd = endTo(exportSignalHandler);
+    assertNull(otherEnd.jobStatus().failureReason());
+    assertEquals(EndReason.PARTIALLY_COMPLETED, otherEnd.jobStatus().endReason());
+    // The job store gets the reason, as before.
+    Mockito.verify(jobStore).addFailureReasonToJob(jobId, "DESTINATION_FULL");
+  }
+
+  @Test
+  public void copyFailsWithAReasonOutsideFailureReasons_endHasNoFailureReason() throws Exception {
+    initJobMetadata();
+    optInImportHandlerToTelemetry();
+    // An exception can give a string outside FailureReasons as its reason, such as a message. End
+    // only carries a reason that is exactly one of FailureReasons, even if the string names one.
+    String message = "UPLOAD_ERROR: the upload server answered HTTP 503";
+    Mockito.doThrow(
+            new CopyExceptionWithFailureReason(message, null) {
+              @Override
+              public String getFailureReason() {
+                return message;
+              }
+            })
+        .when(copier)
+        .copy(any(), any(), any(), any());
+
+    jobProcessor(Mockito.mock(JobHooks.class), transferSignals(true)).processJob();
+
+    assertNull(endTo(importSignalHandler).jobStatus().failureReason());
+    Mockito.verify(jobStore).addFailureReasonToJob(jobId, message);
+  }
+
+  @Test
+  public void copyFailsWithAKnownReason_thenHooksThrow_optedInHandlerStillGetsIt()
+      throws Exception {
+    initJobMetadata();
+    optInImportHandlerToTelemetry();
+    Mockito.doThrow(new InvalidTokenException("The token was revoked", null))
+        .when(copier)
+        .copy(any(), any(), any(), any());
+    JobHooks hooks = Mockito.mock(JobHooks.class);
+    Mockito.doThrow(new IllegalStateException("hook bug")).when(hooks).jobFinished(jobId, false);
+
+    assertThrows(
+        IllegalStateException.class,
+        () -> jobProcessor(hooks, transferSignals(true)).processJob());
+
+    assertEquals(
+        FailureReasons.INVALID_TOKEN, endTo(importSignalHandler).jobStatus().failureReason());
+  }
+
+  @Test
+  public void copyFailsWithAKnownReason_thenTheStoreWriteThrows_optedInHandlerStillGetsIt()
+      throws Exception {
+    initJobMetadata();
+    optInImportHandlerToTelemetry();
+    Mockito.doThrow(new DestinationMemoryFullException("The destination is full", null))
+        .when(copier)
+        .copy(any(), any(), any(), any());
+    Mockito.doThrow(new IllegalStateException("store bug"))
+        .when(jobStore)
+        .addFailureReasonToJob(any(), any());
+
+    assertThrows(
+        IllegalStateException.class,
+        () -> jobProcessor(Mockito.mock(JobHooks.class), transferSignals(true)).processJob());
+
+    assertEquals(
+        FailureReasons.DESTINATION_FULL, endTo(importSignalHandler).jobStatus().failureReason());
+  }
+
+  @Test
+  public void copyFailsWithoutAReason_endHasNoFailureReason() throws Exception {
+    initJobMetadata();
+    optInImportHandlerToTelemetry();
+    Mockito.doThrow(new CopyException("The copy failed", new Exception()))
+        .when(copier)
+        .copy(any(), any(), any(), any());
+
+    jobProcessor(Mockito.mock(JobHooks.class), transferSignals(true)).processJob();
+
+    assertNull(endTo(importSignalHandler).jobStatus().failureReason());
+  }
+
+  @Test
+  public void copyFailsWithAKnownReason_telemetryOff_noHandlerGetsIt() throws Exception {
+    initJobMetadata();
+    optInImportHandlerToTelemetry();
+    Mockito.doThrow(new DestinationMemoryFullException("The destination is full", null))
+        .when(copier)
+        .copy(any(), any(), any(), any());
+
+    jobProcessor(Mockito.mock(JobHooks.class), transferSignals(false)).processJob();
+
+    assertNull(endTo(importSignalHandler).jobStatus().failureReason());
+    assertNull(endTo(exportSignalHandler).jobStatus().failureReason());
+  }
+
   private TransferSignals transferSignals(boolean telemetryEnabled) {
     return transferSignals(telemetryEnabled, TransferSignals.CANCEL_END_TIMEOUT);
   }
@@ -760,6 +875,36 @@ public class JobProcessorTest {
         cancelEndTimeout,
         Mockito.mock(Monitor.class),
         Clock.systemUTC());
+  }
+
+  private void optInImportHandlerToTelemetry() {
+    Mockito.when(copier.getTelemetryCounters())
+        .thenReturn(Optional.of(Mockito.mock(TelemetryCounters.class)));
+    Mockito.when(importSignalHandler.supportsTelemetry()).thenReturn(true);
+  }
+
+  private JobProcessor jobProcessor(JobHooks hooks, TransferSignals signals) {
+    return new JobProcessor(
+        jobStore,
+        hooks,
+        objectMapper,
+        copier,
+        decryptionService,
+        signals,
+        Mockito.mock(Monitor.class),
+        Mockito.mock(DtpInternalMetricRecorder.class));
+  }
+
+  /** Returns the one End signal that {@code handler} got. */
+  private static SignalRequest endTo(SignalHandler handler) throws Exception {
+    ArgumentCaptor<SignalRequest> requests = ArgumentCaptor.forClass(SignalRequest.class);
+    Mockito.verify(handler, Mockito.atLeastOnce()).sendSignal(requests.capture(), any(), any());
+    List<SignalRequest> ends =
+        requests.getAllValues().stream()
+            .filter(request -> request.jobStatus().state() == State.ENDED)
+            .collect(Collectors.toList());
+    assertEquals(1, ends.size());
+    return ends.get(0);
   }
 
   private void initJobMetadata() {

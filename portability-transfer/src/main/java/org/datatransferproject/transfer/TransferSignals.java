@@ -62,9 +62,9 @@ import org.datatransferproject.types.transfer.retry.RetryException;
  * they got before telemetry existed. Start carries an expiration only if {@code
  * maxWorkerLifetimeSeconds} is set.
  *
- * <p>When a job sends telemetry, the handlers that opt in also get the telemetry blocks, a
- * Progress signal every heartbeat interval, and an End when the cancel watcher stops the job. They
- * get at most one End per job.
+ * <p>When a job sends telemetry, the handlers that opt in also get the telemetry blocks, the job's
+ * failure reason, if known, in the job's own End, a Progress signal every heartbeat interval, and
+ * an End when the cancel watcher stops the job. They get at most one End per job.
  */
 @Singleton
 final class TransferSignals {
@@ -303,10 +303,12 @@ final class TransferSignals {
   /**
    * Sends the End signal from the worker's {@code finally} block. Never throws.
    *
-   * <p>The heartbeat stops first, so no Progress follows End. Handlers that opt in get the End
-   * telemetry block, unless the cancel watcher already sent them End.
+   * <p>The heartbeat stops first, so no Progress follows End. When the job sends telemetry,
+   * handlers that opt in get the End telemetry block and {@code endStatus} as it is, unless the
+   * cancel watcher already sent them End. Every other handler gets {@code endStatus} without its
+   * failure reason, as before telemetry.
    *
-   * @param endStatus the job's end state, the same for every handler
+   * @param endStatus the job's end state
    */
   void sendEnd(
       UUID jobId, AuthData exportAuthData, AuthData importAuthData, JobLifeCycle endStatus) {
@@ -316,7 +318,7 @@ final class TransferSignals {
         monitor.info(() -> "Transfer Signal Disabled.");
         return;
       }
-      SignalRequest request = request(jobId, endStatus).build();
+      SignalRequest request = request(jobId, withoutFailureReason(endStatus)).build();
       if (telemetry == null) {
         trySend(exportSignalHandlerProvider, request, exportAuthData);
         trySend(importSignalHandlerProvider, request, importAuthData);
@@ -622,6 +624,15 @@ final class TransferSignals {
     } catch (Exception e) {
       monitor.info(() -> "Errored while sending transfer signals.", e);
     }
+  }
+
+  /** {@code status} without its failure reason, which only handlers that opt in get. */
+  private static JobLifeCycle withoutFailureReason(JobLifeCycle status) {
+    if (status.failureReason() == null) {
+      return status;
+    }
+    // Copies every field but failureReason.
+    return JobLifeCycle.builder().setState(status.state()).setEndReason(status.endReason()).build();
   }
 
   /** The request every handler gets, built exactly as before telemetry. */
