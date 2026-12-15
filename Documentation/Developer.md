@@ -4,20 +4,14 @@
 ## Communication
 
  * General questions and discussion: [dtp-discuss@googlegroups.com](mailto:dtp-discuss@googlegroups.com)
- * [Slack channel](https://portability.slack.com), email
-   [portability-maintainers@googlegroups.com](mailto:portability-maintainers@googlegroups.com) for invitation
- * Office Hours for anyone interested, developers, participants, etc.: 
-   * Times: Tuesday 2pm CST and Thursday 10am CST
-   
-   To attend:
-   1. Send email stating your desired topic to discuss to [dtp-discuss@googlegroups.com](mailto:dtp-discuss@googlegroups.com) 
-   1. You will receive a Google Hangout link (or let us know if you prefer another method of communication)
 
 ## Where to start
 
 ### Understanding the project
   * Read the [Technical Overview](Overview.md) page, particularly the architecture section
-  * Read the latest white papers at [datatransferproject.dev](https://datatransferproject.dev)
+  * Read the latest white papers at [DTI](https://dtinit.org) including [DTP overview](https://dtinit.org/docs/dtp-what-is-it)
+  * Understand if your organization is going to run DTP as a server, contribute an extension that adds support for your organization's
+  API, or contribute to generic extensions that use a common API supported by your organization's servers.
  
 ### Understanding the code
   * Read the README files in each top level directory
@@ -25,10 +19,6 @@
   
 ### Running the project
   * See the instructions below to run locally
-  
-### Start coding
-  * See the issues with label [good first issue](https://github.com/google/data-transfer-project/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
- 
 
 ## First Run/Setup
 
@@ -89,6 +79,60 @@ limitations under the License.
 
 See [Running Locally](RunningLocally.md) for instructions.
 
+## Running tests in Docker without a local JDK
+
+> **Experimental.** This workflow is new and is intended to gradually become the standard way to build
+> and test the project, eventually replacing the requirement for a local JDK. Feedback welcome.
+
+This is unrelated to the demo image built by `dockerize` above -- it's a separate, additive way to run
+the Java test suite without installing a JDK locally. The `Dockerfile` at the repo root pins
+`eclipse-temurin:11-jdk-jammy` and resolves the wrapper-pinned Gradle 6.9.2 into an image layer at
+build time; the source is bind-mounted at run time rather than baked into the image, so a rebuild
+isn't needed after every code change.
+
+The `gradle` service's `ENTRYPOINT` is `./gradlew`, so anything you pass it is a Gradle argument.
+
+Run the full check task against the current working tree:
+```bash
+docker compose run --rm gradle
+```
+
+To run a specific Gradle task or test, override the default command:
+```bash
+docker compose run --rm gradle test --tests SomeTest
+```
+
+The `gradle-cache` named volume (defined in `docker-compose.yml`) persists resolved dependencies across
+runs, so only the first run pays the full resolution cost.
+
+The JDK is pinned to 11 because the Gradle wrapper (6.9.2) can't parse Java 17 bytecode when compiling
+`build.gradle`/`settings.gradle` -- a `gradle:*-jdk17` image fails outright for this reason.
+
+## Running the end-to-end transfer test
+
+The `gradle` service above runs unit tests. To run a real transfer end to end -- job creation, auth,
+worker claim, export, import -- against the packaged `demo-server` jar:
+
+```bash
+./e2e/run.sh
+```
+
+No provider credentials, no local JDK and no local Python; about 35 seconds with a warm Gradle cache.
+It uses the `dtp` and `e2e` services in `docker-compose.yml`, and leaves each adapter's server log in
+`e2e/.logs/dtp-<adapter>.log` whether the run passes or fails.
+
+The same services are the shortest way to watch DTP actually do something without acquiring a single
+API key:
+
+```bash
+docker compose run --rm gradle --no-daemon \
+  :distributions:demo-server:shadowJar -PofflineData=true -PencryptionScheme=cleartext
+docker compose up dtp          # API on https://localhost:8080 (self-signed cert)
+```
+
+See [e2e/README.md](../e2e/README.md) for what a green run does and does not prove, and for how to
+add an adapter.
+
 ## Deploying in production
 
 A demo distribution for Google Cloud Platform is available at
@@ -104,7 +148,7 @@ build images, similar to our local demo.
 ### AutoValue errors
 If you get an error `error: duplicate class... final class AutoValue_...` it is indicative of your IDE and gradle clashing.  To fix it you want to delete the referenced build/classes directory.
 
-## Misc updates
+## Demo server
 There is a rest version of the client and demo-server in progress. While it is not complete yet and lacks some of the
 features in the http based client, it is still runnable and works for all services that implement OAuth2.
 

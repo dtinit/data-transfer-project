@@ -20,6 +20,7 @@ import static java.lang.String.format;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.base.Strings;
 import com.google.inject.Inject;
+
 import java.io.IOException;
 import java.util.Collection;
 import java.util.Optional;
@@ -33,10 +34,12 @@ import org.datatransferproject.spi.cloud.types.JobAuthorization;
 import org.datatransferproject.spi.cloud.types.PortabilityJob;
 import org.datatransferproject.spi.cloud.types.PortabilityJob.State;
 import org.datatransferproject.spi.transfer.hooks.JobHooks;
+import org.datatransferproject.spi.transfer.types.signals.JobLifeCycle;
 import org.datatransferproject.spi.transfer.security.AuthDataDecryptService;
 import org.datatransferproject.spi.transfer.types.CopyException;
 import org.datatransferproject.spi.transfer.types.CopyExceptionWithFailureReason;
 import org.datatransferproject.spi.transfer.types.FailureReasons;
+import org.datatransferproject.spi.transfer.types.signals.JobLifeCycle.EndReason;
 import org.datatransferproject.transfer.copier.InMemoryDataCopier;
 import org.datatransferproject.types.common.ExportInformation;
 import org.datatransferproject.types.transfer.auth.AuthData;
@@ -55,6 +58,7 @@ class JobProcessor {
   private final ObjectMapper objectMapper;
   private final InMemoryDataCopier copier;
   private final AuthDataDecryptService decryptService;
+  private final TransferSignals signals;
   private final Monitor monitor;
   private final DtpInternalMetricRecorder dtpInternalMetricRecorder;
 
@@ -65,6 +69,7 @@ class JobProcessor {
       ObjectMapper objectMapper,
       InMemoryDataCopier copier,
       AuthDataDecryptService decryptService,
+      TransferSignals signals,
       Monitor monitor,
       DtpInternalMetricRecorder dtpInternalMetricRecorder) {
     this.store = store;
@@ -72,6 +77,7 @@ class JobProcessor {
     this.objectMapper = objectMapper;
     this.copier = copier;
     this.decryptService = decryptService;
+    this.signals = signals;
     this.monitor = monitor;
     this.dtpInternalMetricRecorder = dtpInternalMetricRecorder;
   }
@@ -81,6 +87,8 @@ class JobProcessor {
     boolean success = false;
     UUID jobId = JobMetadata.getJobId();
     monitor.debug(() -> format("Begin processing jobId: %s", jobId), EventCode.WORKER_JOB_STARTED);
+    AuthData exportAuthData = null;
+    AuthData importAuthData = null;
 
     try {
       markJobStarted(jobId);
@@ -109,8 +117,9 @@ class JobProcessor {
       String encrypted = jobAuthorization.encryptedAuthData();
       byte[] encodedPrivateKey = JobMetadata.getPrivateKey();
       AuthDataPair pair = decryptService.decrypt(encrypted, encodedPrivateKey);
-      AuthData exportAuthData = objectMapper.readValue(pair.getExportAuthData(), AuthData.class);
-      AuthData importAuthData = objectMapper.readValue(pair.getImportAuthData(), AuthData.class);
+
+      exportAuthData = objectMapper.readValue(pair.getExportAuthData(), AuthData.class);
+      importAuthData = objectMapper.readValue(pair.getImportAuthData(), AuthData.class);
 
       String exportInfoStr = job.exportInformation();
       Optional<ExportInformation> exportInfo = Optional.empty();
@@ -124,6 +133,7 @@ class JobProcessor {
           JobMetadata.getExportService(),
           JobMetadata.getImportService());
       JobMetadata.getStopWatch().start();
+      signals.sendStart(jobId, exportAuthData, importAuthData, copier::getTelemetryCounters);
       copier.copy(exportAuthData, importAuthData, jobId, exportInfo);
       success = true;
     } catch (CopyExceptionWithFailureReason e) {
@@ -157,17 +167,39 @@ class JobProcessor {
       monitor.debug(
           () -> format("Finished processing jobId: %s with %d error(s).", jobId, numErrors),
           EventCode.WORKER_JOB_FINISHED);
-      addErrorsAndMarkJobFinished(jobId, success, loggedErrors);
-      hooks.jobFinished(jobId, success);
-      dtpInternalMetricRecorder.finishedJob(
-          JobMetadata.getDataType(),
-          JobMetadata.getExportService(),
-          JobMetadata.getImportService(),
-          success,
-          JobMetadata.getStopWatch().elapsed());
-      monitor.flushLogs();
-      JobMetadata.reset();
+      signals.claimEnd();
+      try {
+        try {
+          addErrorsAndMarkJobFinished(jobId, success, loggedErrors);
+          hooks.jobFinished(jobId, success);
+        } catch (RuntimeException | Error e) {
+          // The cancel watcher won't send the End claimed above, so the handlers that opt in get
+          // it here. The others get nothing, as before.
+          signals.sendEndOnFailure(deriveFinalJobStatus(success));
+          throw e;
+        }
+        signals.sendEnd(jobId, exportAuthData, importAuthData, deriveFinalJobStatus(success));
+        dtpInternalMetricRecorder.finishedJob(
+            JobMetadata.getDataType(),
+            JobMetadata.getExportService(),
+            JobMetadata.getImportService(),
+            success,
+            JobMetadata.getStopWatch().elapsed());
+        monitor.flushLogs();
+        JobMetadata.reset();
+      } finally {
+        // Last, and even if a step above throws, so that a cancel watcher waiting for the job to
+        // finish stops waiting only once those steps are done.
+        signals.jobDone();
+      }
     }
+  }
+
+  private static JobLifeCycle deriveFinalJobStatus(boolean success) {
+    return JobLifeCycle.builder()
+      .setState(JobLifeCycle.State.ENDED)
+      .setEndReason(success ? EndReason.SUCCESSFULLY_COMPLETED : EndReason.PARTIALLY_COMPLETED)
+      .build();
   }
 
   @Nullable

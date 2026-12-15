@@ -25,14 +25,18 @@ import com.google.common.util.concurrent.AbstractScheduledService;
 import com.google.common.util.concurrent.AbstractScheduledService.Scheduler;
 import com.google.inject.Provides;
 import com.google.inject.Singleton;
+import com.google.inject.name.Named;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.OptionalLong;
 import java.util.concurrent.TimeUnit;
+import javax.annotation.Nullable;
 import org.datatransferproject.api.launcher.DelegatingExtensionContext;
 import org.datatransferproject.api.launcher.DtpInternalMetricRecorder;
 import org.datatransferproject.api.launcher.ExtensionContext;
+import org.datatransferproject.api.launcher.Flag;
 import org.datatransferproject.api.launcher.MetricRecorder;
 import org.datatransferproject.api.launcher.Monitor;
 import org.datatransferproject.config.FlagBindingModule;
@@ -45,8 +49,10 @@ import org.datatransferproject.spi.cloud.storage.JobStore;
 import org.datatransferproject.spi.transfer.extension.TransferExtension;
 import org.datatransferproject.spi.transfer.hooks.JobHooks;
 import org.datatransferproject.spi.transfer.idempotentexecutor.IdempotentImportExecutor;
+import org.datatransferproject.spi.transfer.idempotentexecutor.IdempotentImportExecutorExtension;
 import org.datatransferproject.spi.transfer.provider.Exporter;
 import org.datatransferproject.spi.transfer.provider.Importer;
+import org.datatransferproject.spi.transfer.provider.SignalHandler;
 import org.datatransferproject.spi.transfer.provider.TransferCompatibilityProvider;
 import org.datatransferproject.spi.transfer.security.AuthDataDecryptService;
 import org.datatransferproject.spi.transfer.security.PublicKeySerializer;
@@ -63,7 +69,7 @@ final class WorkerModule extends FlagBindingModule {
   private final ExtensionContext context;
   private final List<TransferExtension> transferExtensions;
   private final SecurityExtension securityExtension;
-  private final IdempotentImportExecutor idempotentImportExecutor;
+  private final IdempotentImportExecutorExtension idempotentImportExecutorExtension;
   private final SymmetricKeyGenerator symmetricKeyGenerator;
   private final JobHooks jobHooks;
   private final TransferCompatibilityProvider compatibilityProvider;
@@ -73,7 +79,7 @@ final class WorkerModule extends FlagBindingModule {
       CloudExtension cloudExtension,
       List<TransferExtension> transferExtensions,
       SecurityExtension securityExtension,
-      IdempotentImportExecutor idempotentImportExecutor,
+      IdempotentImportExecutorExtension idempotentImportExecutorExtension,
       SymmetricKeyGenerator symmetricKeyGenerator,
       JobHooks jobHooks,
       TransferCompatibilityProvider transferCompatibilityProvider) {
@@ -81,7 +87,7 @@ final class WorkerModule extends FlagBindingModule {
     this.context = context;
     this.transferExtensions = transferExtensions;
     this.securityExtension = securityExtension;
-    this.idempotentImportExecutor = idempotentImportExecutor;
+    this.idempotentImportExecutorExtension = idempotentImportExecutorExtension;
     this.symmetricKeyGenerator = symmetricKeyGenerator;
     this.jobHooks = jobHooks;
     this.compatibilityProvider = transferCompatibilityProvider;
@@ -93,7 +99,7 @@ final class WorkerModule extends FlagBindingModule {
     try {
       return transferExtensions
           .stream()
-          .filter(ext -> ext.getServiceId().toLowerCase().equals(service.toLowerCase()))
+          .filter(ext -> ext.supportsService(service))
           .collect(onlyElement());
     } catch (IllegalArgumentException e) {
       throw new IllegalStateException(
@@ -197,6 +203,45 @@ final class WorkerModule extends FlagBindingModule {
 
   @Provides
   @Singleton
+  @Annotations.ImportSignalHandler
+  SignalHandler getImportSignalHandler(ImmutableList<TransferExtension> transferExtensions) {
+    TransferExtension extension =
+      findTransferExtension(transferExtensions, JobMetadata.getImportService());
+    DelegatingExtensionContext serviceSpecificContext = new DelegatingExtensionContext(context);
+    serviceSpecificContext.registerOverrideService(
+      MetricRecorder.class,
+      new ServiceAwareMetricRecorder(
+        extension.getServiceId(),
+        context.getService(DtpInternalMetricRecorder.class)));
+    serviceSpecificContext.registerOverrideService(
+      TransferServiceConfig.class,
+      getTransferServiceConfig(extension));
+    extension.initialize(serviceSpecificContext);
+    extension.initialize(serviceSpecificContext);
+    return extension.getSignalHandler();
+  }
+
+  @Provides
+  @Singleton
+  @Annotations.ExportSignalHandler
+  SignalHandler getExportSignalHandler(ImmutableList<TransferExtension> transferExtensions) {
+    TransferExtension extension =
+      findTransferExtension(transferExtensions, JobMetadata.getExportService());
+    DelegatingExtensionContext serviceSpecificContext = new DelegatingExtensionContext(context);
+    serviceSpecificContext.registerOverrideService(
+      MetricRecorder.class,
+      new ServiceAwareMetricRecorder(
+        extension.getServiceId(),
+        context.getService(DtpInternalMetricRecorder.class)));
+    serviceSpecificContext.registerOverrideService(
+      TransferServiceConfig.class,
+      getTransferServiceConfig(extension));
+    extension.initialize(serviceSpecificContext);
+    return extension.getSignalHandler();
+  }
+
+  @Provides
+  @Singleton
   ImmutableList<TransferExtension> getTransferExtensions() {
     return ImmutableList.copyOf(transferExtensions);
   }
@@ -240,27 +285,97 @@ final class WorkerModule extends FlagBindingModule {
   }
 
   private TransferServiceConfig getTransferServiceConfig(TransferExtension ext) {
-    String configFileName = "config/" + ext.getServiceId().toLowerCase() + ".yaml";
-    InputStream inputStream = this.getClass().getClassLoader().getResourceAsStream(configFileName);
-    getMonitor()
-        .info(
-            () ->
-                format(
-                    "Service %s has a config file: %s", ext.getServiceId(), (inputStream != null)));
-    if (inputStream == null) {
-      return TransferServiceConfig.getDefaultInstance();
-    } else {
-      try {
-        return TransferServiceConfig.create(inputStream);
-      } catch (IOException e) {
-        throw new RuntimeException("Couldn't create config for " + ext.getServiceId(), e);
-      }
+    try {
+      return TransferServiceConfig.getForService(ext.getServiceId());
+    } catch (IOException e) {
+      throw new RuntimeException("Couldn't create config for " + ext.getServiceId(), e);
     }
   }
 
   @Provides
   @Singleton
   public IdempotentImportExecutor getIdempotentImportExecutor() {
-    return idempotentImportExecutor;
+    return idempotentImportExecutorExtension.getIdempotentImportExecutor(context);
+  }
+
+  @Provides
+  @Singleton
+  @Annotations.RetryingExecutor
+  public IdempotentImportExecutor getRetryingIdempotentImportExecutor() {
+    return idempotentImportExecutorExtension.getRetryingIdempotentImportExecutor(context);
+  }
+
+  @Provides
+  @Named("transferSignalEnabled")
+  public Boolean transferSignalEnabled() {
+    return context.getSetting("transferSignalEnabled", Boolean.TRUE);
+  }
+
+  /**
+   * Whether jobs send transfer telemetry to the signal handlers that opt in. On when it isn't set;
+   * set it to false to send none. If it's set to anything other than true, it's off. Handlers that
+   * don't opt in never get telemetry. Also needs {@code transferSignalEnabled}.
+   */
+  @Provides
+  @Named("transferTelemetryEnabled")
+  public Boolean transferTelemetryEnabled() {
+    return onUnlessTurnedOff(context.getSetting("transferTelemetryEnabled", null));
+  }
+
+  /**
+   * How often, in milliseconds, a job sends Progress to the handlers that opt in to telemetry.
+   * Empty, or not a positive number, means every 15 minutes. Other values are kept between 1
+   * minute and 15 minutes.
+   */
+  @Provides
+  @Named("telemetryHeartbeatInterval")
+  public OptionalLong telemetryHeartbeatInterval() {
+    return toOptionalLong(context.getSetting("telemetryHeartbeatInterval", null));
+  }
+
+  /**
+   * How long, in seconds, this deployment lets a worker run before stopping it. Optional. If it's
+   * set, telemetry tells the destination this deadline, so it can tell a job that died from one
+   * still running. If it isn't, the destination relies on Progress signals instead.
+   */
+  @Provides
+  @Named("maxWorkerLifetimeSeconds")
+  public OptionalLong maxWorkerLifetimeSeconds() {
+    return toOptionalLong(context.getSetting("maxWorkerLifetimeSeconds", null));
+  }
+
+  /**
+   * Reads a setting that's on by default: on when it isn't set, and otherwise on only if it's true.
+   * YAML can give it as a Boolean or a String, so a quoted or mistyped value turns it off instead
+   * of stopping the worker at startup.
+   */
+  @VisibleForTesting
+  static boolean onUnlessTurnedOff(@Nullable Object value) {
+    if (value == null) {
+      return true;
+    }
+    if (value instanceof Boolean) {
+      return (Boolean) value;
+    }
+    return value instanceof String && ((String) value).trim().equalsIgnoreCase("true");
+  }
+
+  /**
+   * Reads a whole-number setting. YAML can give it as an Integer, a Long or a String; anything that
+   * isn't a number reads as empty.
+   */
+  @VisibleForTesting
+  static OptionalLong toOptionalLong(@Nullable Object value) {
+    if (value instanceof Number) {
+      return OptionalLong.of(((Number) value).longValue());
+    }
+    if (value instanceof String) {
+      try {
+        return OptionalLong.of(Long.parseLong(((String) value).trim()));
+      } catch (NumberFormatException e) {
+        return OptionalLong.empty();
+      }
+    }
+    return OptionalLong.empty();
   }
 }

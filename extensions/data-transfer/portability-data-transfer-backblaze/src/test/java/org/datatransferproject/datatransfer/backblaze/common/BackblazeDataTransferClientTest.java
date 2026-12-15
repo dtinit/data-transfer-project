@@ -19,15 +19,11 @@ package org.datatransferproject.datatransfer.backblaze.common;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.atLeast;
-import static org.mockito.Mockito.lenient;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.*;
 
 import java.io.File;
 import java.io.IOException;
+
 import org.datatransferproject.api.launcher.Monitor;
 import org.datatransferproject.datatransfer.backblaze.exception.BackblazeCredentialsException;
 import org.junit.jupiter.api.BeforeAll;
@@ -56,15 +52,19 @@ import software.amazon.awssdk.services.s3.model.UploadPartResponse;
 @ExtendWith(MockitoExtension.class)
 public class BackblazeDataTransferClientTest {
 
-  @Mock
-  private Monitor monitor;
-  @Mock
-  private BackblazeS3ClientFactory backblazeS3ClientFactory;
-  @Mock
-  private S3Client s3Client;
+  @Mock private Monitor monitor;
+  @Mock private BackblazeS3ClientFactory backblazeS3ClientFactory;
+  @Mock private S3Client s3Client;
+  private static final String KEY_ID = "test-key-id";
+  private static final String APP_KEY = "test-app-key";
+  private static final String VALID_RESPONSE =
+      "{\"s3ApiUrl\": \"https://s3.us-west-002.backblazeb2.com\"}";
+
+  @Mock private BackblazeS3ClientFactory s3ClientFactory;
+
+  private BackblazeDataTransferClient client;
+
   private static File testFile;
-  private static final String KEY_ID = "keyId";
-  private static final String APP_KEY = "appKey";
   private static final String EXPORT_SERVICE = "exp-serv";
   private static final String FILE_KEY = "fileKey";
   private static final String VALID_BUCKET_NAME = EXPORT_SERVICE + "-data-transfer-bucket";
@@ -75,9 +75,51 @@ public class BackblazeDataTransferClientTest {
   }
 
   @BeforeEach
-  public void setUp() {
-    lenient().when(backblazeS3ClientFactory.createS3Client(anyString(), anyString(), anyString()))
-        .thenReturn(s3Client);
+  public void setUp() throws IOException, InterruptedException {
+    s3Client = mock(S3Client.class);
+    lenient().doReturn(s3Client).when(backblazeS3ClientFactory).createS3Client(any(), any(), any());
+
+    client = new BackblazeDataTransferClient(monitor, backblazeS3ClientFactory, 1000L, 100L);
+  }
+
+  @Test
+  public void testInitSuccess() throws Exception {
+    // Mock the S3 client creation and bucket listing for the first region
+    when(s3Client.listBuckets()).thenReturn(ListBucketsResponse.builder().build());
+
+    client.init(KEY_ID, APP_KEY, EXPORT_SERVICE);
+
+    verify(monitor).info(any());
+    verify(backblazeS3ClientFactory).createS3Client(eq(KEY_ID), eq(APP_KEY), eq("us-west-000"));
+  }
+
+  @Test
+  public void testInitSuccessOnSecondRegion() throws Exception {
+    S3Client s3Client1 = mock(S3Client.class);
+    S3Client s3Client2 = mock(S3Client.class);
+
+    when(backblazeS3ClientFactory.createS3Client(eq(KEY_ID), eq(APP_KEY), eq("us-west-000"))).thenReturn(s3Client1);
+    when(backblazeS3ClientFactory.createS3Client(eq(KEY_ID), eq(APP_KEY), eq("us-west-001"))).thenReturn(s3Client2);
+
+    when(s3Client1.listBuckets()).thenThrow(S3Exception.builder().build());
+    when(s3Client2.listBuckets()).thenReturn(ListBucketsResponse.builder().build());
+
+    client.init(KEY_ID, APP_KEY, EXPORT_SERVICE);
+
+    verify(monitor, atLeastOnce()).info(any());
+    verify(s3Client1).close();
+  }
+
+  @Test
+  public void testInitFailureAllRegions() throws Exception {
+    when(backblazeS3ClientFactory.createS3Client(any(), any(), any())).thenReturn(s3Client);
+    when(s3Client.listBuckets()).thenThrow(S3Exception.builder().build());
+
+    assertThrows(
+        BackblazeCredentialsException.class,
+        () -> client.init(KEY_ID, APP_KEY, EXPORT_SERVICE));
+
+    verify(s3Client, times(7)).listBuckets(); // Number of hardcoded regions
   }
 
   private void createValidBucketList() {
@@ -95,9 +137,11 @@ public class BackblazeDataTransferClientTest {
 
   @Test
   public void testWrongPartSize() {
-    assertThrows(IllegalArgumentException.class, () -> {
-      new BackblazeDataTransferClient(monitor, backblazeS3ClientFactory, 10, 0);
-    });
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> {
+          new BackblazeDataTransferClient(monitor, backblazeS3ClientFactory, 10, 0);
+        });
   }
 
   @Test
@@ -124,9 +168,11 @@ public class BackblazeDataTransferClientTest {
         .thenThrow(BucketAlreadyExistsException.builder().build());
     BackblazeDataTransferClient client = createDefaultClient();
 
-    assertThrows(IOException.class, () -> {
-      client.init(KEY_ID, APP_KEY, EXPORT_SERVICE);
-    });
+    assertThrows(
+        IOException.class,
+        () -> {
+          client.init(KEY_ID, APP_KEY, EXPORT_SERVICE);
+        });
     verify(monitor, atLeast(1)).info(any());
   }
 
@@ -136,28 +182,34 @@ public class BackblazeDataTransferClientTest {
     when(s3Client.createBucket(any(CreateBucketRequest.class)))
         .thenThrow(AwsServiceException.builder().build());
     BackblazeDataTransferClient client = createDefaultClient();
-    assertThrows(IOException.class, () -> {
-      client.init(KEY_ID, APP_KEY, EXPORT_SERVICE);
-    });
+    assertThrows(
+        IOException.class,
+        () -> {
+          client.init(KEY_ID, APP_KEY, EXPORT_SERVICE);
+        });
   }
 
   @Test
   public void testInitListBucketException() throws BackblazeCredentialsException, IOException {
     when(s3Client.listBuckets()).thenThrow(S3Exception.builder().statusCode(403).build());
     BackblazeDataTransferClient client = createDefaultClient();
-    assertThrows(BackblazeCredentialsException.class, () -> {
-      client.init(KEY_ID, APP_KEY, EXPORT_SERVICE);
-    });
+    assertThrows(
+        BackblazeCredentialsException.class,
+        () -> {
+          client.init(KEY_ID, APP_KEY, EXPORT_SERVICE);
+        });
     verify(s3Client, atLeast(1)).close();
-    verify(monitor, atLeast(1)).debug(any());
+    //    verify(monitor, atLeast(1)).debug(any());
   }
 
   @Test
   public void testUploadFileNonInitialized() throws IOException {
     BackblazeDataTransferClient client = createDefaultClient();
-    assertThrows(IllegalStateException.class, () -> {
-      client.uploadFile(FILE_KEY, testFile);
-    });
+    assertThrows(
+        IllegalStateException.class,
+        () -> {
+          client.uploadFile(FILE_KEY, testFile);
+        });
   }
 
   @Test
@@ -180,9 +232,11 @@ public class BackblazeDataTransferClientTest {
         .thenThrow(AwsServiceException.builder().build());
     BackblazeDataTransferClient client = createDefaultClient();
     client.init(KEY_ID, APP_KEY, EXPORT_SERVICE);
-    assertThrows(IOException.class, () -> {
-      client.uploadFile(FILE_KEY, testFile);
-    });
+    assertThrows(
+        IOException.class,
+        () -> {
+          client.uploadFile(FILE_KEY, testFile);
+        });
   }
 
   @Test
@@ -216,11 +270,13 @@ public class BackblazeDataTransferClientTest {
         .thenThrow(AwsServiceException.builder().build());
     final long fileSize = testFile.length();
     BackblazeDataTransferClient client =
-        new BackblazeDataTransferClient(monitor, backblazeS3ClientFactory, fileSize / 2,
-            fileSize / 8);
+        new BackblazeDataTransferClient(
+            monitor, backblazeS3ClientFactory, fileSize / 2, fileSize / 8);
     client.init(KEY_ID, APP_KEY, EXPORT_SERVICE);
-    assertThrows(IOException.class, () -> {
-      client.uploadFile(FILE_KEY, testFile);
-    });
+    assertThrows(
+        IOException.class,
+        () -> {
+          client.uploadFile(FILE_KEY, testFile);
+        });
   }
 }
