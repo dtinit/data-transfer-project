@@ -370,7 +370,7 @@ public class MicrosoftMediaImporter
         checkNotNull(
             client.newCall(requestBuilder.build()).execute(),
             "null microsoft server response for %s",
-            requestBuilder.build().url()));
+            requestBuilder.build().url().newBuilder().query(null).build()));
   }
 
   /**
@@ -435,8 +435,8 @@ public class MicrosoftMediaImporter
     }
     return response.returnConvertDtpException(
         String.format(
-            "%s: for request url \"%s\" and bearer token \"%s\"\n",
-            causeMessage, reqResp.getLeft().url(), credential.getAccessToken()));
+            "%s: for request url \"%s\"\n",
+            causeMessage, reqResp.getLeft().url().newBuilder().query(null).build()));
   }
 
   /**

@@ -313,13 +313,11 @@ public class MicrosoftPhotosImporter
                   + "message: %s\n"
                   + "body: %s\n"
                   + "request url: %s\n"
-                  + "bearer token: %s\n"
                   + " photo: %s\n", // For debugging 404s on upload
               code,
               response.message(),
               response.body().string(),
               createSessionUrl,
-              credential.getAccessToken(),
               photo));
     } else if (code != 200) {
       monitor.info(() -> String.format("Got an unexpected non-200, non-error response code"));
