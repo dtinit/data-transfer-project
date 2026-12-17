@@ -814,6 +814,33 @@ public class JobProcessorTest {
   }
 
   @Test
+  public void copyFailsWithAKnownReason_thenHooksThrow_telemetryOff_noHandlerGetsEnd()
+      throws Exception {
+    initJobMetadata();
+    // The import handler opts in and the copier keeps counters, so only the setting turns
+    // telemetry off.
+    optInImportHandlerToTelemetry();
+    Mockito.doThrow(new InvalidTokenException("The token was revoked", null))
+        .when(copier)
+        .copy(any(), any(), any(), any());
+    JobHooks hooks = Mockito.mock(JobHooks.class);
+    Mockito.doThrow(new IllegalStateException("hook bug")).when(hooks).jobFinished(jobId, false);
+
+    assertThrows(
+        IllegalStateException.class,
+        () -> jobProcessor(hooks, transferSignals(false)).processJob());
+
+    // Both handlers got Start, but sendEndOnFailure sends nothing without telemetry, so as before
+    // telemetry, neither gets End.
+    Mockito.verify(exportSignalHandler).sendSignal(withState(State.STARTED), any(), any());
+    Mockito.verify(importSignalHandler).sendSignal(withState(State.STARTED), any(), any());
+    Mockito.verify(exportSignalHandler, Mockito.never())
+        .sendSignal(withState(State.ENDED), any(), any());
+    Mockito.verify(importSignalHandler, Mockito.never())
+        .sendSignal(withState(State.ENDED), any(), any());
+  }
+
+  @Test
   public void copyFailsWithAKnownReason_thenTheStoreWriteThrows_optedInHandlerStillGetsIt()
       throws Exception {
     initJobMetadata();
