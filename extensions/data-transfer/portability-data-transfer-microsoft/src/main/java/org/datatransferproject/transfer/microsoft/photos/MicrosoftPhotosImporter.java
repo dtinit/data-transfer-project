@@ -202,14 +202,16 @@ public class MicrosoftPhotosImporter
   private String importSinglePhoto(
       PhotoModel item, UUID jobId, IdempotentImportExecutor idempotentImportExecutor)
       throws Exception {
-    final long totalFileSize = discardForLength(jobFileStream.streamFile(item, jobId, jobStore));
-    InputStream fileStream = jobFileStream.streamFile(item, jobId, jobStore);
-
+    // Create the upload session first so destination errors (e.g. 404 itemNotFound) fail before
+    // downloading the source file.
     String itemUploadUrl = createUploadSession(item, idempotentImportExecutor);
-
-    Response finalChunkResponse =
-        uploadStreamInChunks(totalFileSize, itemUploadUrl, item.getMimeType(), fileStream);
-    fileStream.close();
+    final long totalFileSize = discardForLength(jobFileStream.streamFile(item, jobId, jobStore));
+    Response finalChunkResponse;
+    try (InputStream fileStream = jobFileStream.streamFile(item, jobId, jobStore)) {
+        finalChunkResponse =
+            uploadStreamInChunks(totalFileSize, itemUploadUrl, item.getMimeType(), fileStream);
+      }
+   
     if (finalChunkResponse.code() != 200 && finalChunkResponse.code() != 201) {
       // Once we upload the last chunk, we should have either 200 or 201.
       // TODO: This should change to a precondition check after we debug some more.
