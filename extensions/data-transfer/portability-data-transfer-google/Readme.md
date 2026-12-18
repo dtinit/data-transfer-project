@@ -69,8 +69,10 @@ A worker can report to Google its transfers into Google Photos from another serv
 starts, every heartbeat interval, and when it ends. Reports are off by default. They go to the
 Data Portability API at `https://dataportability.googleapis.com`, authorized by the user's Google
 Photos import token. They carry the job's ID (and its recurring job's ID, if any), the data type,
-the exporting and importing services, the job's state and end reason, timestamps, and item and
-byte counts, but none of the user's content.
+the exporting and importing services, the job's state and end reason, its failure reason if it's
+one of DTP's `FailureReasons` (such as `DESTINATION_FULL` from Google Photos, or
+`SESSION_INVALIDATED` from the exporting service), timestamps, and item and byte counts, but none
+of the user's content.
 
 To turn reports on, set `googleTransferTelemetryEnabled` to `true` in the worker's settings, once
 both of these are true:

@@ -22,6 +22,7 @@ import com.google.common.base.Strings;
 import com.google.inject.Inject;
 
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Optional;
 import java.util.UUID;
@@ -85,6 +86,7 @@ class JobProcessor {
   /** Process our job, whose metadata is available via {@link JobMetadata}. */
   void processJob() {
     boolean success = false;
+    FailureReasons endFailureReason = null;
     UUID jobId = JobMetadata.getJobId();
     monitor.debug(() -> format("Begin processing jobId: %s", jobId), EventCode.WORKER_JOB_STARTED);
     AuthData exportAuthData = null;
@@ -138,6 +140,7 @@ class JobProcessor {
       success = true;
     } catch (CopyExceptionWithFailureReason e) {
       String failureReason = e.getFailureReason();
+      endFailureReason = toFailureReason(failureReason);
       if (failureReason.contains(FailureReasons.DESTINATION_FULL.toString())) {
         monitor.info(() -> "The remaining storage in the user's account is not enough to perform this operation.", e);
       } else if (failureReason.contains(FailureReasons.INVALID_TOKEN.toString())  ||
@@ -175,10 +178,11 @@ class JobProcessor {
         } catch (RuntimeException | Error e) {
           // The cancel watcher won't send the End claimed above, so the handlers that opt in get
           // it here. The others get nothing, as before.
-          signals.sendEndOnFailure(deriveFinalJobStatus(success));
+          signals.sendEndOnFailure(deriveFinalJobStatus(success, endFailureReason));
           throw e;
         }
-        signals.sendEnd(jobId, exportAuthData, importAuthData, deriveFinalJobStatus(success));
+        signals.sendEnd(
+            jobId, exportAuthData, importAuthData, deriveFinalJobStatus(success, endFailureReason));
         dtpInternalMetricRecorder.finishedJob(
             JobMetadata.getDataType(),
             JobMetadata.getExportService(),
@@ -195,11 +199,30 @@ class JobProcessor {
     }
   }
 
-  private static JobLifeCycle deriveFinalJobStatus(boolean success) {
+  /**
+   * The job's status for End. {@code failureReason} is the copy's failure reason, if it's one of
+   * {@link FailureReasons}. {@link TransferSignals} decides which handlers get it.
+   */
+  private static JobLifeCycle deriveFinalJobStatus(
+      boolean success, @Nullable FailureReasons failureReason) {
     return JobLifeCycle.builder()
       .setState(JobLifeCycle.State.ENDED)
       .setEndReason(success ? EndReason.SUCCESSFULLY_COMPLETED : EndReason.PARTIALLY_COMPLETED)
+      .setFailureReason(failureReason)
       .build();
+  }
+
+  /**
+   * Returns the {@link FailureReasons} value whose string is {@code failureReason}, or null if
+   * there's none. Some exceptions give other strings, such as {@code INVALID_MANUAL_CREDENTIALS},
+   * which End never carries.
+   */
+  @Nullable
+  private static FailureReasons toFailureReason(String failureReason) {
+    return Arrays.stream(FailureReasons.values())
+        .filter(reason -> reason.toString().equals(failureReason))
+        .findFirst()
+        .orElse(null);
   }
 
   @Nullable

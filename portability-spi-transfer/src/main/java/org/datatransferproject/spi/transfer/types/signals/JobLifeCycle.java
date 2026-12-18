@@ -25,6 +25,10 @@ public abstract class JobLifeCycle {
   @JsonProperty("state")
   public abstract State state();
 
+  /**
+   * Why the job failed, if it's one of {@link FailureReasons}. Only set on the job's own End, and
+   * only for signal handlers that opt in to telemetry ({@code SignalHandler#supportsTelemetry()}).
+   */
   @Nullable
   @JsonProperty("failureReason")
   public abstract FailureReasons failureReason();

@@ -45,8 +45,9 @@ public interface SignalHandler<A extends AuthData> {
   /**
    * Whether this handler wants transfer telemetry. Handlers that return true receive the
    * telemetry blocks on {@link SignalRequest} ({@code startTelemetry}, {@code progressTelemetry},
-   * {@code endTelemetry}), periodic {@code IN_PROGRESS} signals, and the more detailed end
-   * reasons (e.g. {@code USER_CANCELLED}).
+   * {@code endTelemetry}), periodic {@code IN_PROGRESS} signals, the more detailed end reasons
+   * (e.g. {@code USER_CANCELLED}), and the job's failure reason in the job's own End, when it's
+   * one of {@code FailureReasons}.
    *
    * <p>Defaults to false: the handler keeps receiving exactly the signals it receives today.
    */
