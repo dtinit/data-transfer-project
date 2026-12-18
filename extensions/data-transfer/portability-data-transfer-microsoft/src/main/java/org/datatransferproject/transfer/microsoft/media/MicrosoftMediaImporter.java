@@ -198,6 +198,9 @@ public class MicrosoftMediaImporter
   private String importDownloadableItem(
       DownloadableFile item, UUID jobId, IdempotentImportExecutor idempotentImportExecutor)
       throws Exception {
+    // Create the upload session first so destination errors (e.g. 404 itemNotFound) fail before
+    // downloading the source file.
+    String itemUploadUrl = createUploadSession(item, idempotentImportExecutor); 
     final long totalFileSize = discardForLength(jobFileStream.streamFile(item, jobId, jobStore));
     if (totalFileSize <= 0) {
       throw new IOException(
@@ -206,8 +209,6 @@ public class MicrosoftMediaImporter
               jobId, totalFileSize, item.getFetchableUrl()));
     }
     try (InputStream fileStream = jobFileStream.streamFile(item, jobId, jobStore)) {
-      String itemUploadUrl = createUploadSession(item, idempotentImportExecutor);
-
       MicrosoftApiResponse finalChunkResponse =
           uploadStreamInChunks(totalFileSize, itemUploadUrl, item.getMimeType(), fileStream);
       checkState(
@@ -369,7 +370,7 @@ public class MicrosoftMediaImporter
         checkNotNull(
             client.newCall(requestBuilder.build()).execute(),
             "null microsoft server response for %s",
-            requestBuilder.build().url()));
+            requestBuilder.build().url().newBuilder().query(null).build()));
   }
 
   /**
@@ -434,8 +435,8 @@ public class MicrosoftMediaImporter
     }
     return response.returnConvertDtpException(
         String.format(
-            "%s: for request url \"%s\" and bearer token \"%s\"\n",
-            causeMessage, reqResp.getLeft().url(), credential.getAccessToken()));
+            "%s: for request url \"%s\"\n",
+            causeMessage, reqResp.getLeft().url().newBuilder().query(null).build()));
   }
 
   /**

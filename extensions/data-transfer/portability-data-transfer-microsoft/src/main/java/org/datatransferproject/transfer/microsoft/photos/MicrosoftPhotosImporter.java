@@ -202,14 +202,16 @@ public class MicrosoftPhotosImporter
   private String importSinglePhoto(
       PhotoModel item, UUID jobId, IdempotentImportExecutor idempotentImportExecutor)
       throws Exception {
-    final long totalFileSize = discardForLength(jobFileStream.streamFile(item, jobId, jobStore));
-    InputStream fileStream = jobFileStream.streamFile(item, jobId, jobStore);
-
+    // Create the upload session first so destination errors (e.g. 404 itemNotFound) fail before
+    // downloading the source file.
     String itemUploadUrl = createUploadSession(item, idempotentImportExecutor);
-
-    Response finalChunkResponse =
-        uploadStreamInChunks(totalFileSize, itemUploadUrl, item.getMimeType(), fileStream);
-    fileStream.close();
+    final long totalFileSize = discardForLength(jobFileStream.streamFile(item, jobId, jobStore));
+    Response finalChunkResponse;
+    try (InputStream fileStream = jobFileStream.streamFile(item, jobId, jobStore)) {
+        finalChunkResponse =
+            uploadStreamInChunks(totalFileSize, itemUploadUrl, item.getMimeType(), fileStream);
+      }
+   
     if (finalChunkResponse.code() != 200 && finalChunkResponse.code() != 201) {
       // Once we upload the last chunk, we should have either 200 or 201.
       // TODO: This should change to a precondition check after we debug some more.
@@ -311,13 +313,11 @@ public class MicrosoftPhotosImporter
                   + "message: %s\n"
                   + "body: %s\n"
                   + "request url: %s\n"
-                  + "bearer token: %s\n"
                   + " photo: %s\n", // For debugging 404s on upload
               code,
               response.message(),
               response.body().string(),
               createSessionUrl,
-              credential.getAccessToken(),
               photo));
     } else if (code != 200) {
       monitor.info(() -> String.format("Got an unexpected non-200, non-error response code"));
